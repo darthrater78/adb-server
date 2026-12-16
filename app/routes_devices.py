@@ -1,5 +1,8 @@
-"""Devices: pairing, reconnecting, finding a moved port, trust and nicknames."""
+"""Devices: pairing, reconnecting, finding a moved port, trust and nicknames,
+and the apps on a device: listing them and pulling one."""
 import ipaddress
+import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -7,11 +10,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 import adb_client
 import auth
 import db
+import device_pull
 import discovery
 import pushes
 from web import check_csrf, client_ip, context, dom_id, record_audit, redirect, templates
 
 router = APIRouter()
+logger = logging.getLogger("adb_server")
 
 ADD_CARD = "add-device"  # the Add a device panel, as a card a redirect can open
 
@@ -276,3 +281,84 @@ def delete_device(serial: str, request: Request, session: dict = Depends(auth.re
     db.delete_device(serial)
     record_audit(request, "device_forget", serial)
     return redirect("/devices", ok="Device forgotten")
+
+
+# ---- apps on a device: list them, pull one ----
+
+@router.get("/devices/{serial}/apps", response_class=HTMLResponse)
+def device_apps_page(serial: str, request: Request, session: dict = Depends(auth.require_auth),
+                     q: str = "", error: str | None = None, ok: str | None = None):
+    """The apps installed on a trusted phone, one list per profile, read live
+    over adb. `q` filters by package name, server-side (no client JS)."""
+    device = db.get_device(serial)
+    if device is None:
+        raise HTTPException(status_code=404)
+    query = q.strip()[:100].lower()
+    profiles, problem = [], None
+    try:
+        device, addr = device_pull.connect_trusted(serial)
+        for user, name in adb_client.list_users(addr):
+            try:
+                apps = adb_client.list_packages(addr, user)
+                profiles.append({"user": user, "name": name, "total": len(apps), "error": None,
+                                 "apps": [a for a in apps if query in a.package.lower()]})
+            except adb_client.AdbError as exc:
+                profiles.append({"user": user, "name": name, "total": 0, "apps": [], "error": str(exc)[:200]})
+    except (device_pull.PullRefused, adb_client.AdbError) as exc:
+        problem = str(exc)[:300]
+    return templates.TemplateResponse(
+        request, "device_apps.html",
+        context(request, session, device=device, profiles=profiles, problem=problem, q=q.strip()[:100],
+                max_mb=device_pull.MAX_PULL_BYTES // (1024 * 1024), error=error, ok=ok),
+    )
+
+
+@router.post("/devices/{serial}/pull")
+def pull_device_app(
+    serial: str, request: Request, session: dict = Depends(auth.require_auth),
+    csrf_token: str = Form(...), package: str = Form(...), user: int = Form(0),
+):
+    """Pulls one app off the phone and stages it as an upload. Sync on
+    purpose: Starlette runs it in a threadpool, keeping adb, apksigner and
+    aapt2 off the event loop. A large app takes a while; the browser waits."""
+    check_csrf(request, session, csrf_token)
+    if db.get_device(serial) is None:
+        raise HTTPException(status_code=404)
+    back = f"/devices/{quote(serial, safe='')}/apps"
+    try:
+        pulled = device_pull.pull_app(serial, package, user)
+    except (device_pull.PullRefused, adb_client.AdbError) as exc:
+        logger.warning("pull refused (%r %r): %s", serial[:80], package[:200], exc)
+        return redirect(back, error=str(exc)[:400])
+    record_audit(request, "apk_pulled", f"{pulled.package} {pulled.version} from {serial} user={user} "
+                                        f"files={pulled.files} staged_id={pulled.apk_id}")
+    staged = (f"Pulled {pulled.package} {pulled.version} ({pulled.files} APK file{'' if pulled.files == 1 else 's'}) "
+              "and staged it. Push it to a device or download it from its card.")
+    flash = {"warn": " ".join([staged, *pulled.warnings])} if pulled.warnings else {"ok": staged}
+    return redirect(f"/apps#upload-{pulled.apk_id}", card="kind-upload", **flash)
+
+
+@router.post("/devices/{serial}/uninstall")
+def uninstall_device_app(
+    serial: str, request: Request, session: dict = Depends(auth.require_auth),
+    csrf_token: str = Form(...), package: str = Form(...), user: int = Form(0),
+):
+    """Uninstalls one app from one profile of a trusted phone, after the
+    confirm dialog. Only an app the profile lists as one you installed: never
+    a system app, whatever the form says."""
+    check_csrf(request, session, csrf_token)
+    if db.get_device(serial) is None:
+        raise HTTPException(status_code=404)
+    back = f"/devices/{quote(serial, safe='')}/apps#profile-{user if 0 <= user <= 100_000 else 0}"
+    try:
+        package = adb_client.validate_package(package)
+        device, addr = device_pull.connect_trusted(serial)
+        if package not in {a.package for a in adb_client.list_packages(addr, user)}:
+            raise device_pull.PullRefused(f"{package} isn't an app you installed in that profile")
+        adb_client.uninstall_from_profile(addr, package, user)
+    except (device_pull.PullRefused, adb_client.AdbError) as exc:
+        logger.warning("uninstall refused (%r %r): %s", serial[:80], package[:200], exc)
+        return redirect(back, error=f"Not uninstalled: {str(exc)[:300]}")
+    pushes.refresh_installed(device["serial"], addr, package)
+    record_audit(request, "app_uninstalled", f"{package} from {serial} user={user}")
+    return redirect(back, ok=f"Uninstalled {package} from that profile")

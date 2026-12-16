@@ -17,7 +17,9 @@ import sys
 import textwrap
 from html import escape
 
-VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(dev|alpha|beta|rc)\.(\d+))?$")
+# A date version (2026.12.16), with a same-day count (2026.12.16-2) and/or a
+# pre-release suffix (2026.12.16-dev.1, 2026.12.16-2-rc.1). 3.x tags still parse.
+VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+))?(?:-(dev|alpha|beta|rc)\.(\d+))?$")
 PRE_RANK = {"dev": 0, "alpha": 1, "beta": 2, "rc": 3}
 EMPTY = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>\n'
 
@@ -30,14 +32,16 @@ WIDTH, WRAP = 820, 100
 
 
 def version_key(tag: str) -> tuple[int, ...] | None:
-    """Sort key where 3.9.0-dev.2 < 3.9.0-rc.1 < 3.9.0; None for tags we don't recognise."""
+    """Sort key where 2026.12.16-dev.2 < 2026.12.16-rc.1 < 2026.12.16 < 2026.12.16-2-dev.1
+    < 2026.12.16-2; None for tags we don't recognise."""
     m = VERSION_RE.match(tag)
     if not m:
         return None
-    major, minor, patch, pre, num = m.groups()
+    major, minor, patch, count, pre, num = m.groups()
+    base = (int(major), int(minor), int(patch), int(count or 1))
     if pre is None:
-        return (int(major), int(minor), int(patch), 1, 0, 0)
-    return (int(major), int(minor), int(patch), 0, PRE_RANK[pre], int(num))
+        return (*base, 1, 0, 0)
+    return (*base, 0, PRE_RANK[pre], int(num))
 
 
 def pick_dev(releases: list[dict]) -> dict | None:

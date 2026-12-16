@@ -133,6 +133,12 @@
         {{ s.last_push.finished_at | when("") }}{% else %}none yet{% endif %}</dd></div>
     </dl>
 
+    {% if d.trusted %}
+    <div class="actions item-actions">
+      <a href="/devices/{{ d.serial | urlencode }}/apps" class="button-link secondary">Apps on this phone</a>
+      <span class="muted small">List what's installed, and pull an app off it to push elsewhere or download.</span>
+    </div>
+    {% endif %}
     {# One fold for the name, trust and connection. Open while the device
        waits for trust or isn't connected: that's when it wants the user. #}
     <details class="guide"{% if not d.trusted or s.link in ("disconnected", "offline") %} open{% endif %}>

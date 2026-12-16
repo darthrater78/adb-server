@@ -2,6 +2,8 @@ import ipaddress
 import os
 import re
 import subprocess
+import tempfile
+import threading
 import time
 from typing import NamedTuple
 
@@ -304,3 +306,142 @@ def device_abis(addr: str) -> list[str]:
     if result.returncode != 0:
         raise AdbError(result.stderr.strip() or "Could not read device ABIs")
     return [a for a in result.stdout.strip().split(",") if _ABI_RE.match(a)]
+
+
+# ---- reading apps off a device ----
+
+# `pm list packages --show-versioncode` prints "package:<name> versionCode:<n>".
+_LIST_PACKAGE_RE = re.compile(r"^package:(\S+) versionCode:(\d+)\s*$", re.M)
+# Where Android keeps an installed app's APKs. Anything else in `pm path`'s
+# output (a system app's /system path, or something unexpected) is refused:
+# the phone's output is not trusted, and these paths go back into adb commands.
+_REMOTE_APK_RE = re.compile(r"^/data/app/[A-Za-z0-9._~=+-]+(/[A-Za-z0-9._~=+-]+)*\.apk$")
+_SIZE_RE = re.compile(r"^\d{1,12}$")
+
+
+class InstalledApp(NamedTuple):
+    package: str
+    version_code: int
+
+
+def _validate_user(user: int) -> str:
+    if not isinstance(user, int) or not 0 <= user <= 100_000:
+        raise AdbError("Invalid profile")
+    return str(user)
+
+
+def list_users(addr: str) -> list[tuple[int, str]]:
+    """Every profile on the phone, as (user id, name): the main one (0), a work
+    profile, Private space. Names are device-reported, so reduced to a plain
+    character set and length."""
+    addr = _validate_addr(addr)
+    result = _run("-s", addr, "shell", "pm", "list", "users", timeout=10)
+    if result.returncode != 0:
+        raise AdbError(result.stderr.strip() or "Could not list the phone's profiles")
+    users = [(int(u), _USER_NAME_UNSAFE.sub("", n)[:40] or f"profile {u}")
+             for u, n in _USER_INFO_RE.findall(result.stdout or "")]
+    return sorted(users) or [(0, "Owner")]
+
+
+def list_packages(addr: str, user: int) -> list[InstalledApp]:
+    """The apps installed in one profile, leaving out the ones the system came
+    with (-3), sorted by package name. A line that isn't a valid package name
+    is dropped, since the list is read from the phone."""
+    addr = _validate_addr(addr)
+    result = _run("-s", addr, "shell", "pm", "list", "packages", "-3", "--show-versioncode",
+                  "--user", _validate_user(user), timeout=30)
+    if result.returncode != 0:
+        raise AdbError(result.stderr.strip() or result.stdout.strip() or "Could not list the phone's apps")
+    apps = {name: int(code) for name, code in _LIST_PACKAGE_RE.findall(result.stdout or "") if PACKAGE_RE.match(name)}
+    return [InstalledApp(name, apps[name]) for name in sorted(apps)]
+
+
+def package_paths(addr: str, package: str, user: int) -> list[str]:
+    """The APK files of `package` in profile `user`: its base APK and any split
+    APKs. Raises if it isn't installed there, or if any path isn't one of an
+    installed app's."""
+    addr = _validate_addr(addr)
+    package = validate_package(package)
+    result = _run("-s", addr, "shell", "pm", "path", "--user", _validate_user(user), package, timeout=20)
+    lines = [l.strip() for l in (result.stdout or "").splitlines() if l.strip()]
+    paths = [l.removeprefix("package:") for l in lines if l.startswith("package:")]
+    if result.returncode != 0 or not paths:
+        raise AdbError(f"{package} isn't installed in that profile")
+    if len(paths) > 64:
+        raise AdbError(f"{package} has more APK files than expected ({len(paths)})")
+    for path in paths:
+        if not _REMOTE_APK_RE.match(path) or ".." in path:
+            raise AdbError(f"{package} isn't an app you installed (its files aren't under /data/app), so it can't be pulled")
+    return paths
+
+
+def remote_size(addr: str, path: str) -> int:
+    """Size in bytes of a file `package_paths` returned."""
+    addr = _validate_addr(addr)
+    if not _REMOTE_APK_RE.match(path) or ".." in path:
+        raise AdbError("Invalid path on the device")
+    result = _run("-s", addr, "shell", "stat", "-c", "%s", path, timeout=15)
+    out = (result.stdout or "").strip()
+    if result.returncode != 0 or not _SIZE_RE.match(out):
+        raise AdbError("Could not read the size of the app's files")
+    return int(out)
+
+
+def pull(addr: str, path: str, local_path: str, max_bytes: int, timeout: int = 900) -> int:
+    """Copies a file `package_paths` returned to `local_path` (always a
+    server-generated path in staging, never user input) and returns its size.
+    Streamed through `exec-out cat` and stopped at `max_bytes`, so a phone
+    that misreports a size can't write more than the cap to this server."""
+    addr = _validate_addr(addr)
+    if not _REMOTE_APK_RE.match(path) or ".." in path:
+        raise AdbError("Invalid path on the device")
+    cmd = ["adb", "-H", ADB_HOST, "-P", ADB_PORT, "-s", addr, "exec-out", "cat", path]
+    written = 0
+    with tempfile.TemporaryFile() as errors:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
+        except OSError as exc:
+            raise AdbError(f"could not run adb: {exc}") from exc
+        # A phone that stops sending would block read() for good: the timer
+        # kills adb at the deadline, which ends the read.
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            with open(local_path, "wb") as out:
+                while chunk := proc.stdout.read(1024 * 1024):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise AdbError(f"the app is over the {max_bytes // (1024 * 1024)} MB cap")
+                    out.write(chunk)
+            returncode = proc.wait()
+        finally:
+            timed_out = not timer.is_alive()
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+        if timed_out:
+            raise AdbError(f"adb command timed out after {timeout}s")
+        if returncode != 0 or written == 0:
+            errors.seek(0)
+            err = errors.read(2000).decode(errors="replace").strip()[:300]
+            raise AdbError(err or "adb couldn't read the file from the phone")
+    return written
+
+
+def uninstall_from_profile(addr: str, package: str, user: int) -> None:
+    """Removes `package` from profile `user` only, with its data in that
+    profile. Copies in other profiles stay."""
+    addr = _validate_addr(addr)
+    package = validate_package(package)
+    result = _run("-s", addr, "shell", "pm", "uninstall", "--user", _validate_user(user), package, timeout=60)
+    if result.returncode != 0 or "Success" not in (result.stdout or ""):
+        raise AdbError((result.stdout or "").strip()[:300] or (result.stderr or "").strip()[:300] or "Uninstall failed")
+
+
+def install_multiple(addr: str, apk_paths: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
+    """install(), for an app delivered as a base APK plus split APKs: they are
+    installed together, as one app. Same flags and the same rules as install()."""
+    addr = _validate_addr(addr)
+    return _run("-s", addr, "install-multiple", "-r", "--user", "current", *apk_paths, timeout=timeout)

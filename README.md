@@ -1,6 +1,6 @@
 # ADB Server
 
-[GitHub](https://github.com/darthrater78/adb-server) · [Release notes for v3.11.0](https://github.com/darthrater78/adb-server/releases/tag/v3.11.0)
+[GitHub](https://github.com/darthrater78/adb-server) · [Release notes for v2026.12.16](https://github.com/darthrater78/adb-server/releases/tag/v2026.12.16)
 
 <!-- Dev-build banner: drawn by .github/workflows/dev-banner.yml after every release, empty when no dev build is ahead of the latest release. -->
 <a href="https://github.com/darthrater78/adb-server/releases"><img alt="Dev build status" src="https://raw.githubusercontent.com/darthrater78/adb-server/readme-banner/banner.svg" /></a>
@@ -117,7 +117,7 @@ doesn't re-read it.
 ```yaml
 services:
   adb-server:
-    image: ghcr.io/darthrater78/adb-server/adb-server:3.11.0
+    image: ghcr.io/darthrater78/adb-server/adb-server:2026.12.16
     container_name: adb-server
     hostname: adbserver
     restart: unless-stopped
@@ -140,7 +140,7 @@ services:
       retries: 3
 
   app:
-    image: ghcr.io/darthrater78/adb-server/app:3.11.0
+    image: ghcr.io/darthrater78/adb-server/app:2026.12.16
     container_name: adb-server-app
     restart: unless-stopped
     depends_on:
@@ -171,7 +171,7 @@ services:
 networks:
   internal:
 
-# image: both pinned to this release (3.11.0), updated with every release; the app warns if they differ
+# image: both pinned to this release (2026.12.16), updated with every release; the app warns if they differ
 # hostname: phones list this server as "<user>@adbserver"; keep it fixed or they show a new name
 # adb-server has no ports: only app reaches it. Never use network_mode: host (its adb port has no auth)
 # env_file: .env sits next to this file (not in the data directory): login, session key, ALLOWED_HOSTS
@@ -196,7 +196,7 @@ images yourself instead, see [Development](#development).
 > sudo mkdir -p /opt/docker/adb-server/adbinfo && sudo chown 10001:10001 /opt/docker/adb-server/adbinfo && sudo chmod 700 /opt/docker/adb-server/adbinfo
 > ```
 >
-> Then, in your `compose.yaml`, set both images to `3.11.0` and add one
+> Then, in your `compose.yaml`, set both images to `2026.12.16` and add one
 > `volumes:` line to each service, as in the file above:
 >
 > - `adb-server`: `- /opt/docker/adb-server/adbinfo:/adbinfo`
@@ -530,6 +530,30 @@ from the APK by hand. When a push is refused that way, its page names the
 profile that still has the app and offers **Remove from every profile**
 (after a confirmation, since it deletes the app's data in each).
 
+**Pulling an app off a phone.** A trusted device's card has **Apps on this
+phone**, which lists the apps you installed on it, read from the phone at
+that moment: one list per profile (a work profile gets its own), with each
+app's package name and version code, and a filter by package name. Apps the
+phone came with aren't listed. **Pull** copies one off the phone and stages
+it on **Apps → Uploads**, from where it can be pushed to any trusted device
+or downloaded. An app the phone has as several APK files (most apps from
+Google Play arrive as a base APK plus split APKs) is pulled whole, marked
+**split APKs**, pushed whole with `adb install-multiple`, and downloaded as
+a zip of its files. Up to 500 MB per app; a large one takes a minute or two
+over Wi-Fi, and the page waits until it's staged. Behind a reverse proxy
+with a short timeout the page may give up first; the pull carries on, and
+the app shows up under **Apps → Uploads** when it's done.
+
+**Uninstall** on the same list removes an app from that profile, with its
+data there, after a confirmation that says so. A copy in another profile
+stays. Only apps the list shows can be uninstalled, never one the phone came
+with.
+
+One use is getting an app onto a device whose app store hands out a
+different build, such as an x86_64 emulator getting an app's x86_64 build
+from Google Play when you want the ARM one your phone runs. An emulator with
+ARM translation installs an ARM-only APK by itself.
+
 ![Devices: pairing folded away, and each paired device as a folded card, the first one opened](docs/screenshots/devices.png)
 
 ### Settings
@@ -861,7 +885,8 @@ below).
   loopback ranges (never hostnames, never public IPs), and they're checked so
   they can't be read as `adb` options. A port scan only ever touches the last
   known private IP of a device you already paired.
-- **Safe installs.** Always `adb install -r --user current`, never `-g`
+- **Safe installs.** Always `adb install -r --user current` (`adb
+  install-multiple`, with the same flags, for an app pulled as split APKs), never `-g`
   (grant all permissions), `-d` (allow downgrade) or `-t` (test APKs). An app
   goes only into the profile in use, never quietly into a Private space or
   work profile too. Android's own signature check still refuses an update
@@ -888,6 +913,37 @@ below).
   inside it aren't opened, and encrypted entries are refused. The zip is
   deleted as soon as the APK is out, before any check runs. The APK then
   faces every check above, and duplicates are matched on the APK, not the zip.
+
+### Apps pulled from a phone
+
+- Only from a **trusted** device, checked on the server after reconnecting
+  and confirming the phone's serial, as a push does. Listing a phone's apps
+  needs the same.
+- The phone's output is not trusted. Package names in its app list must be
+  valid package names, and a file path from `pm path` must be under
+  `/data/app/` with a plain character set and no `..` before it goes back
+  into an adb command. A system app, or anything else, is refused.
+- Files are copied into a working folder inside staging, under the 500 MB
+  cap for the whole app: checked on the sizes the phone reports before any
+  copy, then enforced on the bytes as they arrive (streamed with `adb
+  exec-out cat` and cut off at the cap), so a phone that misreports a size
+  can't fill the disk. A phone that stops sending is cut off after 15
+  minutes. The folder is deleted whatever happens.
+- Every file must be a real APK with a verifying signature. Unsigned files
+  are refused outright: an installed app is always signed. A base APK and
+  its split APKs must share one signing certificate, package name and
+  version code, with exactly one base APK. The pulled app is staged as an
+  upload under its content hash, so it faces every rule in **Manual
+  uploads** above.
+- **Uninstall** is a confirmed form post (CSRF-checked) for a trusted
+  device only. The package must be one the phone lists as installed by you in
+  that profile, re-read from the phone at that moment, so a system app can't
+  be removed whatever the form says. It runs `pm uninstall --user <profile>`,
+  never across every profile, and is in the audit log.
+- **Download** serves a staged build only by its id, only from inside
+  staging, behind sign-in; the file name offered is rebuilt from its package
+  and version in a safe character set. A split set's zip is built in staging
+  and deleted once sent. Each pull and download is in the audit log.
 
 ### GitHub access
 
@@ -929,6 +985,7 @@ below).
 | TOTP secret, notification service URLs, GitHub token saved in Settings | In the database | **Encrypted** (Fernet: AES-128-CBC + HMAC-SHA256) with a key derived from `SECRET_KEY` by HKDF. The key is never stored, so the database or a backup of it reveals none of them without `.env`. |
 | Recovery codes | In the database | HMAC-SHA256 hashes only, keyed from `SECRET_KEY` like the secrets above |
 | Trusted-browser tokens (long and random) | In the database | SHA-256 hashes only |
+| Staged APKs: releases, test builds, uploads and apps pulled from a phone | `appdata/staging` | Only `app` mounts it. Not encrypted: they are app binaries, the same files any phone downloads, and the key would have to sit on this server to push them. Delete a staged build from its card when you no longer need it |
 | This server's APK signing keys, one per source (only for sources you opted in to signing unsigned builds) | `appdata/signing/github-<repo ID>.p12`, `appdata/signing/uploads.p12` | PKCS#12 keystores, mode 600. Their passwords are encrypted in the database, like the secrets above |
 | `SECRET_KEY`, password, `GITHUB_TOKEN` | `.env` | Keep it `chmod 600`. It's gitignored and excluded from image builds. |
 
@@ -959,7 +1016,7 @@ two-factor sign-in stays on but refuses every code until you reset it with
   an expiry.
 - Each published image carries a signed **build provenance** attestation
   saying this workflow built it from that commit. Check one with
-  `gh attestation verify oci://ghcr.io/darthrater78/adb-server/app:3.11.0 --repo darthrater78/adb-server`.
+  `gh attestation verify oci://ghcr.io/darthrater78/adb-server/app:2026.12.16 --repo darthrater78/adb-server`.
 - CodeQL scans the Python code and the workflows on every pull request and
   weekly, and **dependency review** fails a pull request that brings in a
   dependency with a known HIGH or CRITICAL advisory. A weekly scan re-checks
@@ -1079,11 +1136,13 @@ publishes the images to `ghcr.io/darthrater78/adb-server/{app,adb-server}`
 and creates the GitHub release, but only for a commit CI already passed.
 
 **Dev builds** for testing a branch before it merges: tag the branch's
-commit with a suffix, such as `v3.8.0-dev.1` (the part before the `-` must
-match `VERSION`). The same workflow scans and publishes both images as
-`:3.8.0-dev.1` only, and both report `3.8.0-dev.1` as their version, so the
-app's version check tells a dev build from the release. It never moves
-`:latest` or `:3.8`. Its GitHub release is a **pre-release**, never
+commit with a `-dev.N`, `-alpha.N`, `-beta.N` or `-rc.N` suffix, such as
+`v2026.12.16-dev.1` (the version before the suffix must match `VERSION`).
+The same workflow scans and publishes both images as `:2026.12.16-dev.1`
+only, and both report `2026.12.16-dev.1` as their version, so the app's
+version check tells a dev build from the release. It never moves `:latest`.
+Versions are dates: a second release on the same day is `v2026.12.16-2`,
+which is a normal release, not a dev build. A dev build's GitHub release is a **pre-release**, never
 "Latest", with the notes of the version it leads to. While a dev build is
 newer than the latest release, the top of this README shows a banner for it
 (`dev-banner.yml` draws it from the releases list after every release run),

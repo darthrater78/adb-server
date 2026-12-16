@@ -41,7 +41,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          tag="$(git tag --list 'v*' --sort=-v:refname | { grep -v -- '-' || true; } | head -n1)"
+          tag="$(git tag --list 'v*' | { grep -Ev -- '-(dev|alpha|beta|rc)\.[0-9]+$' || true; } | sort -V | tail -n1)"
           if [ -z "$tag" ]; then
             echo "::error::No release tag yet, so there is no published image to scan."
             exit 1

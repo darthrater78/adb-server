@@ -8,6 +8,7 @@ import db
 import discovery
 import notify
 import selection
+import staging
 
 logger = logging.getLogger("pushes")
 
@@ -147,7 +148,10 @@ def run_push(install_id: int, device: dict, apk: dict) -> None:
             raise adb_client.AdbError(
                 f"{apk['filename']} is built for {apk['abis']}, but this device supports {device_abis}"
             )
-        result = adb_client.install(addr, apk["path"])
+        files = staging.apk_files(apk)
+        # An app pulled from a phone may be a base APK plus splits: they go in together.
+        result = (adb_client.install_multiple(addr, files) if len(files) > 1
+                  else adb_client.install(addr, apk["path"]))
         log = ((result.stdout or "") + (result.stderr or "")).strip()[:8000]
         status = "success" if result.returncode == 0 and "Success" in result.stdout else "failed"
         info = refresh_installed(serial, addr, apk["package_name"])
