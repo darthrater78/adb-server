@@ -117,7 +117,7 @@ def _verify_file(tmp_path: str, digest: str, display_name: str, sign_as: str | N
                           apk_verify.verify_signature(tmp_path), apk_verify.get_package_info(tmp_path), server_signed)
 
 
-def _upload_warnings(info: apk_verify.PackageInfo, signer: apk_verify.SignerInfo) -> list[str]:
+def upload_warnings(info: apk_verify.PackageInfo, signer: apk_verify.SignerInfo) -> list[str]:
     warnings = []
     if signer.debug:
         warnings.append("It's signed with the default Android debug certificate, which is generated "
@@ -189,7 +189,7 @@ def stage_received(
     if verified.server_signed:
         staged += (" It was unsigned, so it was signed with this server's key for "
                    + ("uploads." if sign_as == signing.UPLOADS else "this repo."))
-    warnings = _upload_warnings(info, signer)
+    warnings = upload_warnings(info, signer)
     flash = {"warn": " ".join([staged, *warnings])} if warnings else {"ok": staged}
     if then is not None:
         return then(apk_id, flash)

@@ -211,11 +211,13 @@ class PackageInfo:
     version_code: int | None
     version_name: str | None
     abis: tuple[str, ...]  # empty = no native code, installs on any ABI
+    split: str | None = None  # a split APK's name ("config.arm64_v8a"); None for a base APK
 
 
 _BADGING_PACKAGE_RE = re.compile(r"^package: name='([^']+)'", re.MULTILINE)
 _BADGING_CODE_RE = re.compile(r"\bversionCode='(\d+)'")
 _BADGING_NAME_RE = re.compile(r"\bversionName='([^']*)'")
+_BADGING_SPLIT_RE = re.compile(r"\bsplit='([^']+)'")
 _BADGING_NATIVE_RE = re.compile(r"^native-code:(.*)$", re.MULTILINE)
 _ABI_TOKEN_RE = re.compile(r"'([a-z0-9_-]+)'")
 _DIGEST_RE = re.compile(r"SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$", re.MULTILINE)
@@ -238,6 +240,7 @@ def parse_badging(output: str) -> PackageInfo:
     header = output[match.start():output.find("\n", match.start())]
     code = _BADGING_CODE_RE.search(header)
     name = _BADGING_NAME_RE.search(header)
+    split = _BADGING_SPLIT_RE.search(header)
     native = _BADGING_NATIVE_RE.search(output)
     abis = tuple(_ABI_TOKEN_RE.findall(native.group(1))) if native else ()
     return PackageInfo(
@@ -245,6 +248,7 @@ def parse_badging(output: str) -> PackageInfo:
         version_code=int(code.group(1)) if code else None,
         version_name=name.group(1) if name else None,
         abis=abis,
+        split=split.group(1) if split else None,
     )
 
 

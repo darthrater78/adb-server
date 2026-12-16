@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "_push.html" import confirm_delete with context %}
+{% block title %}Apps on {{ device | device_name }} — ADB Server{% endblock %}
+{% block content %}
+{% set dom = device.serial | dom_id %}
+<p class="breadcrumb"><a href="/devices?open={{ dom }}#{{ dom }}">Devices</a> /</p>
+<h1>Apps on {{ device | device_name }}</h1>
+<p class="page-intro muted">The apps you installed on this phone, read from it just now. <strong>Pull</strong> copies one
+  off the phone, checks its signature like an upload and stages it on <a href="/apps#kind-upload">Apps</a>, where you
+  can push it to another device or download it. <strong>Uninstall</strong> removes one from that profile, after asking.
+  Apps that came with the phone aren't listed.</p>
+
+{% include "_flash.html" %}
+
+{% if problem %}
+<p class="flash flash-error">{{ problem }}</p>
+<p><a href="/devices?open={{ dom }}#{{ dom }}" class="button-link secondary">Back to Devices</a></p>
+{% else %}
+<form method="get" action="/devices/{{ device.serial | urlencode }}/apps" class="inline-form app-search">
+  <label>Package name contains <input type="search" name="q" value="{{ q }}" placeholder="e.g. island" maxlength="100"
+         autocomplete="off"></label>
+  <button type="submit" class="secondary">Filter</button>
+  {% if q %}<a href="/devices/{{ device.serial | urlencode }}/apps" class="button-link secondary">Show all</a>{% endif %}
+</form>
+<p class="muted small">A large app takes a minute or two to pull over Wi-Fi; the page waits until it's staged. Up to
+  {{ max_mb }} MB per app. An app installed as several APK files (most from Google Play) is pulled whole, and pushed
+  whole.</p>
+
+{% for p in profiles %}
+<details class="card row-card device-card" id="profile-{{ p.user }}" open>
+  <summary>
+    <div>
+      <h2 class="device-name">{{ p.name }}</h2>
+      <div class="device-meta">
+        {% if p.error %}couldn't be read{% elif q %}{{ p.apps | length }} of {{ p.total }} apps match{% else %}{{ p.total }} apps{% endif %}
+        · profile <span class="mono">{{ p.user }}</span>
+      </div>
+    </div>
+    <span class="device-facts">
+      <svg class="chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+    </span>
+  </summary>
+  {% if p.error %}
+  <p class="flash flash-warn">This profile's apps couldn't be listed: {{ p.error }}. A work profile that's paused, or a
+    locked Private space, can't be read until it's turned on.</p>
+  {% endif %}
+  {% for a in p.apps %}
+  <div class="row-grid pull-grid">
+    <div class="row-title"><div>
+      <p class="row-name mono">{{ a.package }}</p>
+      <div class="row-sub">version code <span class="mono">{{ a.version_code }}</span></div>
+    </div></div>
+    <div class="row-actions">
+      <form method="post" action="/devices/{{ device.serial | urlencode }}/pull">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="package" value="{{ a.package }}">
+        <input type="hidden" name="user" value="{{ p.user }}">
+        <button type="submit" class="secondary">Pull</button>
+      </form>
+      {% call confirm_delete("uninstall-" ~ p.user ~ "-" ~ loop.index, "profile-" ~ p.user, "Uninstall " ~ a.package ~ "?",
+          "/devices/" ~ (device.serial | urlencode) ~ "/uninstall", {"package": a.package, "user": p.user}, "Uninstall",
+          trigger_class="secondary danger-link") %}
+      <p>Removes it from {{ p.name }} on {{ device | device_name }}, with its data in that profile. A copy in another
+        profile stays. Pull it first if you want to keep this build.</p>
+      {% endcall %}
+    </div>
+  </div>
+  {% else %}
+  {% if not p.error %}<p class="empty-state">{{ "No app matches." if q else "No apps you installed in this profile." }}</p>{% endif %}
+  {% endfor %}
+</details>
+{% endfor %}
+{% endif %}
+{% endblock %}

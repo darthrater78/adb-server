@@ -5,11 +5,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from starlette.background import BackgroundTask
 
 import adb_client
 import auth
 import db
+import device_pull
 import discovery
 import pushes
 import selection
@@ -170,10 +172,30 @@ def delete_staged(apk_id: int, request: Request, session: dict = Depends(auth.re
     apk = db.get_staged_apk(apk_id)
     if apk is None:
         raise HTTPException(status_code=404)
-    staging.remove_file(apk["path"])
+    staging.remove_apk_files(apk)
     db.mark_apk_pruned(apk_id)
     record_audit(request, "staged_delete", f"{apk['source_label']} {apk['tag']} {apk['filename']}")
     return redirect(f"/apps#{library_row_id(apk)}", card=apps_card(apk), ok="Staged file deleted")
+
+
+@router.get("/staged/{apk_id}/download")
+def download_staged(apk_id: int, request: Request, session: dict = Depends(auth.require_auth)):
+    """A staged build as a file: the APK itself, or a zip of a base APK and
+    its splits. Served from staging by id only; the name offered is rebuilt
+    from the package and version in a conservative character set."""
+    apk = db.get_staged_apk(apk_id)
+    if apk is None or apk["pruned_at"]:
+        raise HTTPException(status_code=404)
+    files = staging.apk_files(apk)
+    if not all(staging.is_staged_file(f) for f in files):
+        raise HTTPException(status_code=404)
+    record_audit(request, "staged_download", f"{apk['source_label']} {apk['tag']} {apk['filename']}")
+    name = device_pull.download_name(apk)
+    if len(files) == 1:
+        return FileResponse(files[0], media_type="application/vnd.android.package-archive", filename=name)
+    path = device_pull.build_zip(apk)
+    return FileResponse(path, media_type="application/zip", filename=name,
+                        background=BackgroundTask(staging.remove_file, path))
 
 
 @router.post("/staged/{apk_id}/delete-version")
@@ -188,7 +210,7 @@ def delete_staged_version(apk_id: int, request: Request, session: dict = Depends
     same = ([a for a in db.list_staged_apks(apk["repo_id"]) if a["tag"] == apk["tag"]]
             if apk["repo_id"] is not None else [apk])
     for a in same:
-        staging.remove_file(a["path"])
+        staging.remove_apk_files(a)
         db.mark_apk_pruned(a["id"])
     record_audit(request, "staged_delete", f"{apk['source_label']} {apk['tag']} ({len(same)} file{'' if len(same) == 1 else 's'})")
     n = len(same)
