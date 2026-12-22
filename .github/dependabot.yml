@@ -8,19 +8,22 @@ updates:
       actions:
         patterns: ["*"]
 
+  # App and dev lockfiles must match for CI's lockfile check. group-by
+  # consolidates version updates by dependency across both directories
+  # (version updates only; security updates and incompatible -c constraints
+  # still split).
   - package-ecosystem: "pip"
-    directory: "/app"
+    directories: ["/app", "/"]
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
     groups:
       minor-and-patch:
+        group-by: "dependency-name"
         update-types: ["minor", "patch"]
-
-  - package-ecosystem: "pip"
-    directory: "/"  # requirements-dev.txt
-    schedule:
-      interval: "weekly"
+      major:
+        group-by: "dependency-name"
+        update-types: ["major"]
 
   # Base image digests in every Dockerfile.
   - package-ecosystem: "docker"
