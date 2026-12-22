@@ -917,6 +917,10 @@ h2.section-title { padding-bottom: 6px; border-bottom: 2px solid var(--muted); }
 .row-follow { display: flex; justify-content: flex-end; }
 /* Every row shares its card's columns: fixed widths for the action cells. */
 .status-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 2.2fr) minmax(0, 1.5fr) 96px 168px; }
+/* Apps on a device: the package, then Pull. */
+.pull-grid { grid-template-columns: minmax(0, 1fr) auto; }
+.pull-grid .row-name.mono { font-size: 15px; }
+.app-search { margin-bottom: 8px; }
 .row-item { margin: 0; }
 .row-state { font-size: 14px; color: var(--muted); }
 .row-state.update { color: var(--link); }

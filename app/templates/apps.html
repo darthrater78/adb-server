@@ -413,13 +413,16 @@
     <span class="muted small mono">{{ first.package_name }}</span>
     <span class="muted small">{{ "uploaded" if kind == "upload" else "staged" }} {{ first.downloaded_at | when }}</span>
     <span class="badge badge-muted">{{ first.abis or "any CPU" }}</span>
+    {% if first.splits %}<span class="badge badge-muted" title="A base APK and split APKs, installed together">split APKs</span>{% endif %}
     {% set a = first %}{% include "_signing_badges.html" %}
   </div>
   <div class="repo-latest repo-on">{{ on_target(g) }}
     {% if g.busy or g.done or g.failed %}{{ push_state(g.busy, g.done, g.failed) }}{% endif %}</div>
   {{ on_devices(g) }}
   {% if target and blocked_for(first) %}<p class="flash flash-warn push-blocked-why">{{ blocked_for(first) }}</p>{% endif %}
-  <div class="actions repo-actions">{{ version_actions(g, did) }}</div>
+  <div class="actions repo-actions">{{ version_actions(g, did) }}
+    {% if kind == "upload" and not first.pruned_at %}<a href="/staged/{{ first.id }}/download" class="button-link secondary push-link"
+       download>Download{{ " zip" if first.splits else "" }}</a>{% endif %}</div>
   {% set a = first %}{% include "_debug_advice.html" %}
   {% if first.release_notes %}
   <details class="app-card-more">

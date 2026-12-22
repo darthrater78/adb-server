@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026.12.16 — 2026-12-16
+
+- Changed: **versions are dates now.** This release is `2026.12.16`
+  instead of 3.12.0; a second release on the same day would be
+  `2026.12.16-2`, then `-3`. Images are tagged with the full version
+  (`:2026.12.16`) and `:latest`; the `:3.11`-style tag is no longer
+  published, so pin the full version in `compose.yaml` to upgrade. Dev
+  builds are tagged `v2026.12.16-dev.1`. Date versions sort above every
+  3.x release, so `:latest` and the app's version check carry on as before.
+- Added: **Apps on this phone, and Pull.** A trusted device's card lists
+  the apps you installed on it, one list per profile, with a filter by
+  package name. **Pull** copies an app off the phone, verifies it like an
+  upload, and stages it under **Apps → Uploads**, ready to push to another
+  device or download.
+- Added: **Uninstall, on the same list.** Removes an app from one profile
+  of the phone, with its data there, after a confirmation. Only apps you
+  installed; copies in other profiles stay.
+- Added: **split APKs.** An app installed as a base APK plus split APKs (most
+  apps from Google Play) is pulled whole, checked as one app (one base, one
+  signer, one package and version), pushed whole with
+  `adb install-multiple`, and deleted whole.
+- Added: **Download, on an upload's card.** The APK itself, or a zip of a
+  split app's files.
+- Security: **certifi 2026.11.20** (GHSA-6q48-6c7w-9gw2, critical) and
+  **oauthlib 4.0.1** (GHSA-3jp2-3mrg-2vxc, high), in the image and the dev
+  lockfile. The images are rebuilt on current Debian packages, which clears
+  the OS-package alerts the weekly scan raised against 3.11.0.
+
 ## 3.11.0 — 2026-10-12
 
 - Changed: **Status sorts each device's card by what it needs.** Apps with

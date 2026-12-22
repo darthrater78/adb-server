@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS staged_apks (
     artifact_siblings TEXT,  -- JSON list of other builds of the same commit, as id and name
     released_at     TEXT,  -- publish date of the release: orders "latest"
     server_signed   INTEGER NOT NULL DEFAULT 0,  -- was unsigned, signed with the server key
+    splits          TEXT NOT NULL DEFAULT '',  -- JSON list of split APK paths installed with `path`, '' for one APK
     UNIQUE(repo_id, tag, filename)
 );
 
@@ -290,6 +291,7 @@ _ADDED_COLUMNS = [
     ("repos", "owner_type", "TEXT"),
     ("device_packages", "update_time", "TEXT"),
     ("device_packages", "origin", "TEXT"),
+    ("staged_apks", "splits", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
@@ -430,6 +432,7 @@ def insert_staged_apk(
     version_code: int | None = None, version_name: str | None = None,
     abis: str = "", source: str = "github", is_debug: bool = False,
     artifact: dict | None = None, released_at: str | None = None, server_signed: bool = False,
+    splits: list[str] | None = None,
 ) -> int | None:
     """`artifact` (repo, run_id, branch, sha) marks an upload that came from
     a watched repo's workflow artifact.
@@ -446,21 +449,22 @@ def insert_staged_apk(
                    (repo_id, tag, filename, sha256, package_name, signer_sha256, path,
                     downloaded_at, release_notes, version_code, version_name, abis,
                     source, is_debug, artifact_repo, artifact_run_id, artifact_branch, artifact_sha, released_at,
-                    server_signed, artifact_subject, artifact_repo_id, artifact_siblings)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    server_signed, artifact_subject, artifact_repo_id, artifact_siblings, splits)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(repo_id, tag, filename) DO UPDATE SET
                        sha256 = excluded.sha256, package_name = excluded.package_name,
                        signer_sha256 = excluded.signer_sha256, path = excluded.path,
                        downloaded_at = excluded.downloaded_at, release_notes = excluded.release_notes,
                        version_code = excluded.version_code, version_name = excluded.version_name,
                        abis = excluded.abis, is_debug = excluded.is_debug, released_at = excluded.released_at,
-                       server_signed = excluded.server_signed, pruned_at = NULL
+                       server_signed = excluded.server_signed, splits = excluded.splits, pruned_at = NULL
                    WHERE staged_apks.pruned_at IS NOT NULL
                    RETURNING id""",
                 (repo_id, tag, filename, sha256, package_name, signer_sha256, path, now(),
                  release_notes, version_code, version_name, abis, source, int(is_debug),
                  art.get("repo"), art.get("run_id"), art.get("branch"), art.get("sha"), released_at,
-                 int(server_signed), art.get("subject"), art.get("repo_id"), art.get("siblings")),
+                 int(server_signed), art.get("subject"), art.get("repo_id"), art.get("siblings"),
+                 json.dumps(splits) if splits else ""),
             ).fetchone()
             return row["id"] if row else None
         except sqlite3.IntegrityError:

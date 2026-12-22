@@ -35,11 +35,12 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          # A dev build (v3.7.0-dev.1) may come from a branch: it publishes
-          # images under its own full version only, never :latest or :X.Y, and
-          # its GitHub release is a pre-release (see the publish job).
+          # A dev build (v2026.12.16-dev.1) may come from a branch: it publishes
+          # images under its own full version only, never :latest, and its
+          # GitHub release is a pre-release (see the publish job). A second
+          # release on one date (v2026.12.16-2) is a normal release.
           case "$GITHUB_REF_NAME" in
-            *-*) echo "Pre-release tag $GITHUB_REF_NAME: any branch may build it."; exit 0 ;;
+            *-dev.*|*-alpha.*|*-beta.*|*-rc.*) echo "Pre-release tag $GITHUB_REF_NAME: any branch may build it."; exit 0 ;;
           esac
           if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
             echo "::error::Tag $GITHUB_REF_NAME is not on $DEFAULT_BRANCH. Releases come from the default branch only."
@@ -52,8 +53,9 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          # v3.7.0-dev.1 is a build of the 3.7.0 in VERSION.
-          version="${version%%-*}"
+          # v2026.12.16-dev.1 is a build of the 2026.12.16 in VERSION, and
+          # v2026.12.16-2-rc.1 of 2026.12.16-2. Only the pre-release suffix goes.
+          version="$(printf '%s' "$version" | sed -E 's/-(dev|alpha|beta|rc)\.[0-9]+$//')"
           file_version="$(tr -d '[:space:]' < VERSION)"
           if [ "$file_version" != "$version" ]; then
             echo "::error::Tag $TAG does not match VERSION ($file_version). Bump VERSION and re-tag."
@@ -145,15 +147,18 @@ jobs:
           # come from this run's own fresh clone (fetch-depth: 0), not a stale
           # working copy, so they are current.
           version="${TAG#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           case "$version" in
-            *-*) echo "latest=false" >> "$GITHUB_OUTPUT"
+            *-dev.*|*-alpha.*|*-beta.*|*-rc.*) echo "latest=false" >> "$GITHUB_OUTPUT"
                  echo "prerelease=true" >> "$GITHUB_OUTPUT"
                  echo "$version is a prerelease — not touching :latest."
                  exit 0 ;;
           esac
           # Stable versions compare against stable versions only: a plain
           # sort -V puts 1.0.0 before 1.0.0-dev.2, which is right for neither.
-          newest="$(git tag -l 'v*' | sed 's/^v//' | { grep -v -- '-' || true; } | sort -V | tail -n1)"
+          # A same-day release (2026.12.16-2) is stable, and sort -V puts it
+          # after 2026.12.16.
+          newest="$(git tag -l 'v*' | sed 's/^v//' | { grep -Ev -- '-(dev|alpha|beta|rc)\.[0-9]+$' || true; } | sort -V | tail -n1)"
           if [ "$version" = "$newest" ]; then
             echo "latest=true" >> "$GITHUB_OUTPUT"
           else
@@ -167,10 +172,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # VERSION says 3.7.0 for v3.7.0-dev.1 too (the gate checks only the
+          # VERSION says 2026.12.16 for v2026.12.16-dev.1 too (the gate checks only the
           # part before the dash). Both images publish VERSION, and the app
           # compares the two, so a dev build must report itself as one:
-          # otherwise a 3.7.0-dev.1 app beside a 3.7.0 adb-server looks matched.
+          # otherwise a dev-build app beside a released adb-server looks matched.
           printf '%s\n' "${TAG#v}" > VERSION
 
       - name: Set up Docker Buildx
@@ -197,9 +202,11 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           flavor: |
             latest=${{ steps.channel.outputs.latest }}
+          # The tag's own text, not semver parsing: date versions have leading
+          # zeros (2026.01.05) and a same-day count (2026.12.16-2) that semver
+          # would reject or read as a pre-release.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.channel.outputs.version }}
 
       # Pushed by digest only: no version tag points at it until it passes
       # the scan below.
@@ -320,15 +327,15 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          # A dev build's changes are under the version it leads to: 3.9.0
-          # for v3.9.0-dev.1.
-          section="${version%%-*}"
-          # Matches this project's heading style (`## 0.2.0 — 2026-09-16`) and
-          # the bracketed Keep-a-Changelog style, without matching 0.2.0 when
-          # looking for 0.2.
+          # A dev build's changes are under the version it leads to:
+          # 2026.12.16 for v2026.12.16-dev.1.
+          section="$(printf '%s' "$version" | sed -E 's/-(dev|alpha|beta|rc)\.[0-9]+$//')"
+          # Matches this project's heading style (`## 2026.12.16 — 2026-12-16`)
+          # and the bracketed Keep-a-Changelog style, without matching 0.2.0
+          # when looking for 0.2, or 2026.12.16-2 when looking for 2026.12.16.
           awk -v v="$section" '
             function esc(s) { gsub(/[.]/, "\\.", s); return s }
-            BEGIN { pat = "^## \\[?" esc(v) "\\]?([^0-9.]|$)" }
+            BEGIN { pat = "^## \\[?" esc(v) "\\]?([^0-9.-]|$)" }
             matched && /^## / { exit }
             $0 ~ pat { matched = 1; next }
             matched { print }
@@ -345,7 +352,7 @@ jobs:
             # The first paragraph of a dev build's notes is what the README
             # banner shows (scripts/dev_banner.py).
             case "$version" in
-              *-*) printf 'Dev build of %s from a branch that has not merged yet, for testing. Images only: `:latest` does not move.\n\n' "$section" ;;
+              *-dev.*|*-alpha.*|*-beta.*|*-rc.*) printf 'Dev build of %s from a branch that has not merged yet, for testing. Images only: `:latest` does not move.\n\n' "$section" ;;
             esac
             printf '%s\n\n' "$notes"
             printf '### Container images\n\n'
@@ -368,7 +375,7 @@ jobs:
           fi
           # The tag name arrives as a variable, never spliced into this script.
           args=()
-          case "${TAG#v}" in *-*) args+=(--prerelease) ;; esac
+          case "${TAG#v}" in *-dev.*|*-alpha.*|*-beta.*|*-rc.*) args+=(--prerelease) ;; esac
           gh release create "$TAG" \
             --title "$TAG" \
             --notes-file release-notes.md \
