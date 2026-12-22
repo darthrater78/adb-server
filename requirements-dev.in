@@ -4,4 +4,4 @@
 -r app/requirements.in
 # Exactly the versions the app image installs.
 -c app/requirements.txt
-pytest==9.1.1
+pytest==9.2.0
